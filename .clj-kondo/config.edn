@@ -20,4 +20,7 @@
  :exclude-files "test/golden/"
  :lint-as {typed.clojure/defalias clojure.core/def
            hive-schemas.coverage/deftest-contract-coverage clojure.core/def}
- :linters {:unresolved-symbol {:exclude [(typed.clojure/ann)]}}}
+ ;; legal.domain.generated.legal.adt is a verbatim generated fixture whose
+ ;; constructors defadt defines by macro; hive-dsl.adt-fixture-test calls them.
+ :linters {:unresolved-symbol {:exclude [(typed.clojure/ann) LegalV1InvarianteCorpo]}
+           :unresolved-var {:exclude [legal.domain.generated.legal.adt]}}}
