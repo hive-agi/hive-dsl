@@ -23,6 +23,13 @@
                       clj-kondo/clj-kondo {:mvn/version "2026.08.04"}}
          :main-opts ["-m" "cognitect.test-runner"]}
 
+  ;; ClojureScript (node target, no browser) proof of the ADT surface against
+  ;; the generated funeraria legal namespace: clojure -M:cljs
+  :cljs {:extra-paths ["test"]
+         :extra-deps {org.clojure/clojurescript {:mvn/version "1.12.145"}
+                      metosin/malli {:mvn/version "0.20.3"}}
+         :main-opts ["-m" "hive-dsl.cljs-check"]}
+
   ;; Typed Clojure checker - dev-only, never in base :deps. Powers the gated
   ;; rung-3 tests: clojure -M:test:typed
   :typed {:extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}}}

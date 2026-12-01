@@ -434,9 +434,12 @@
         variants-ref `(:variants ~type-name)]
     (register-type! type-kw {:variants variant-set :schemas schemas-form :owner owner})
     `(do
-       (def ~(vary-meta type-name assoc
-                        :doc (or docstring (str "ADT type " type-kw))
-                        :adt-type type-kw)
+       (def ~(vary-meta type-name
+                        (fn [m]
+                          (cond-> (assoc m
+                                         :doc (or docstring (str "ADT type " type-kw))
+                                         :adt-type type-kw)
+                            (:ns &env) (assoc :adt-variants variant-kws))))
          {:type ~type-kw
           :variants (set ~variant-kws)
           :schemas ~schemas-form})
@@ -489,6 +492,30 @@
 ;; adt-case: Exhaustive Pattern Matching
 ;; =============================================================================
 
+#?(:clj
+   (defn- cljs-declared-variants
+     "Variant set of the defadt named by type-ref, read from the ClojureScript
+      analyzer's namespace table, or nil. The registry is JVM state filled by
+      defadt MACROEXPANSION; a compiler process that reuses a cached analysis of
+      the defadt namespace (a fresh shadow-cljs or cljs.build.api process, or an
+      incremental rebuild) never expands it, so the registry is empty there.
+      defadt stamps :adt-variants on the var, and the analyzer keeps var meta in
+      the cached analysis. Matched by bare name, like the registry; two
+      namespaces declaring the name with different variant sets are refused."
+     [type-ref]
+     (when-let [compiler (some-> (requiring-resolve 'cljs.env/*compiler*) deref)]
+       (let [def-sym (symbol (name type-ref))
+             found (into #{}
+                         (keep (fn [ns-map]
+                                 (some-> (get-in ns-map [:defs def-sym :meta :adt-variants])
+                                         set)))
+                         (vals (:cljs.analyzer/namespaces @compiler)))]
+         (when (> (count found) 1)
+           (throw (ex-info (str "Ambiguous ADT type " type-ref
+                                ": namespaces declare it with different variant sets")
+                           {:type type-ref :variant-sets found})))
+         (first found)))))
+
 (defmacro adt-case
   "Exhaustive pattern match on an ADT value's variant keyword.
 
@@ -514,7 +541,10 @@
   (let [type-meta (cond
                     (symbol? type-ref)
                     (let [type-kw (keyword (name type-ref))]
-                      (if-let [vs (type-variants type-kw)]
+                      (if-let [vs (or (type-variants type-kw)
+                                      #?(:clj (when (:ns &env)
+                                                (cljs-declared-variants type-ref))
+                                         :default nil))]
                         {:type type-kw :variants vs}
                         (throw (ex-info (str "Cannot resolve ADT type: " type-ref
                                              ". Is its defadt namespace required?")
