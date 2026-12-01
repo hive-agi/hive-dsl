@@ -117,6 +117,18 @@ jobs:
           bb --version
           bb test:bb
 
+      # Runs the ClojureScript (node target) proof, for a repo whose deps.edn
+      # declares a :cljs alias. Skips on a repo without one.
+      - name: ClojureScript tests
+        run: |
+          set -euo pipefail
+          if ! grep -qF ':cljs {' deps.edn; then
+            echo "no :cljs alias in deps.edn; skipping"
+            exit 0
+          fi
+          node --version
+          clojure -J-Xmx2g -M:cljs
+
       # Runs whichever test entry point deps.edn declares.
       - name: Test
         run: |

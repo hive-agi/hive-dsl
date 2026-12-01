@@ -1,1 +1,7 @@
-{:paths ["src" "spike"]}
+{:paths ["src" "spike"]
+ :deps {metosin/malli {:mvn/version "0.20.3"}}
+ :tasks
+ {test:bb {:doc "ADT fixture proof under babashka (generated funeraria legal namespace)"
+           :extra-paths ["test"]
+           :requires ([hive-dsl.bb-runner :as runner])
+           :task (runner/-main)}}}
