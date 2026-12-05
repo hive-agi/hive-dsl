@@ -132,8 +132,35 @@
          log-order)                        ;; side-effect: auto-wrapped"
   [expr & forms]
   (let [g (gensym "ok__")
-        steps (map (fn [step] `(if (err? ~g) ~g
-                                   (ensure-result (-> (:ok ~g) ~step))))
+        ;; Each step is applied with an explicit call rather than `->`, because
+        ;; a step whose head is itself a form -- `((fn [x] ...))` -- is exactly
+        ;; the shape clo[t]ure's threading gets wrong ("Class of 2 does not
+        ;; extend protocol IFn"). A list step is spliced into call position and
+        ;; anything else becomes the callee; that is `->`'s meaning here, and it
+        ;; reads identically on a host whose `->` is fine.
+        ;;
+        ;; The one remaining wrinkle is clo[t]ure's READER: it has already
+        ;; rewritten `((fn [x] ..))` into `(%invoke (fn [x] ..))`, so there the
+        ;; argument belongs AFTER the function, not in front of it. Both
+        ;; spellings of the marker are matched: it is lower-case on the JVM and
+        ;; ClojureScript, and SBCL upcases the uninterned read symbol.
+        steps (map (fn [step]
+                     (let [unwrapped (list :ok g)
+                           invoke? (and (seq? step) (symbol? (first step))
+                                        (contains? #{"%invoke" "%INVOKE"}
+                                                   (name (first step)))
+                                        (= 2 (count step)))]
+                       `(if (err? ~g) ~g
+                            (ensure-result
+                             ~(cond
+                                invoke?
+                                (list (first step) (second step) unwrapped)
+
+                                (seq? step)
+                                (list* (first step) unwrapped (rest step))
+
+                                :else
+                                (list step unwrapped))))))
                    forms)]
     `(let [~g (ensure-result ~expr)
            ~@(interleave (repeat g) steps)]
