@@ -129,6 +129,19 @@ jobs:
           node --version
           clojure -J-Xmx2g -M:cljs
 
+      # Runs the COLD ClojureScript compile gate, for a repo that ships one.
+      # A warm compile recompiles nothing and so prints nothing: this step is
+      # the one that catches a macro-time host probe warning on every consumer.
+      - name: ClojureScript cold-warning gate
+        run: |
+          set -euo pipefail
+          if [ ! -x scripts/cljs-check.sh ]; then
+            echo "no scripts/cljs-check.sh; skipping"
+            exit 0
+          fi
+          node --version
+          scripts/cljs-check.sh
+
       # Runs whichever test entry point deps.edn declares.
       - name: Test
         run: |

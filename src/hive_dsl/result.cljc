@@ -132,8 +132,35 @@
          log-order)                        ;; side-effect: auto-wrapped"
   [expr & forms]
   (let [g (gensym "ok__")
-        steps (map (fn [step] `(if (err? ~g) ~g
-                                   (ensure-result (-> (:ok ~g) ~step))))
+        ;; Each step is applied with an explicit call rather than `->`, because
+        ;; a step whose head is itself a form -- `((fn [x] ...))` -- is exactly
+        ;; the shape clo[t]ure's threading gets wrong ("Class of 2 does not
+        ;; extend protocol IFn"). A list step is spliced into call position and
+        ;; anything else becomes the callee; that is `->`'s meaning here, and it
+        ;; reads identically on a host whose `->` is fine.
+        ;;
+        ;; The one remaining wrinkle is clo[t]ure's READER: it has already
+        ;; rewritten `((fn [x] ..))` into `(%invoke (fn [x] ..))`, so there the
+        ;; argument belongs AFTER the function, not in front of it. Both
+        ;; spellings of the marker are matched: it is lower-case on the JVM and
+        ;; ClojureScript, and SBCL upcases the uninterned read symbol.
+        steps (map (fn [step]
+                     (let [unwrapped (list :ok g)
+                           invoke? (and (seq? step) (symbol? (first step))
+                                        (contains? #{"%invoke" "%INVOKE"}
+                                                   (name (first step)))
+                                        (= 2 (count step)))]
+                       `(if (err? ~g) ~g
+                            (ensure-result
+                             ~(cond
+                                invoke?
+                                (list (first step) (second step) unwrapped)
+
+                                (seq? step)
+                                (list* (first step) unwrapped (rest step))
+
+                                :else
+                                (list step unwrapped))))))
                    forms)]
     `(let [~g (ensure-result ~expr)
            ~@(interleave (repeat g) steps)]
@@ -193,15 +220,28 @@
          (err ~category {:message (ex-message ~e)
                          :class  (str (type ~e))})))))
 
+(defn- jvm-class?
+  "True when THIS build can resolve `sym` as a class, probed at macroexpansion
+   time. Hard `false` on ClojureScript: there `resolve` is a compile-time macro
+   over its quoted symbol, so the analyzer resolves that symbol in this
+   namespace and warns on every host-only name (`clojure.lang`) even though the
+   probe only ever matters where the macro really expands. A reader conditional
+   keeps the probe on the hosts that have classes (the JVM, and ClojureCLR for
+   its own names) and off every class-free one."
+  [sym]
+  #?(:clj (boolean (resolve sym))
+     :cljr (boolean (resolve sym))
+     :default false))
+
 (defn- host-catch-all
   "Catch class for a catch-everything handler, chosen for the EXPANSION host.
    'Throwable where the host has it, :default otherwise (ClojureScript and the
    class-free native runtimes)."
   [cljs?]
   (cond
-    cljs?                 :default
-    (resolve 'Throwable)  'Throwable
-    :else                 #?(:cljr 'Exception :lpy 'python/Exception :default :default)))
+    cljs?                   :default
+    (jvm-class? 'Throwable) 'Throwable
+    :else                   #?(:cljr 'Exception :lpy 'python/Exception :default :default)))
 
 (defn- host-meta-check
   "Form testing whether `sym` can carry metadata on the EXPANSION host.
@@ -210,9 +250,9 @@
    fallback behaviour."
   [cljs? sym]
   (cond
-    cljs?                        (list 'satisfies? 'cljs.core/IWithMeta sym)
-    (resolve 'clojure.lang.IObj) (list 'instance? 'clojure.lang.IObj sym)
-    :else                        (list 'coll? sym)))
+    cljs?                           (list 'satisfies? 'cljs.core/IWithMeta sym)
+    (jvm-class? 'clojure.lang.IObj) (list 'instance? 'clojure.lang.IObj sym)
+    :else                           (list 'coll? sym)))
 
 (defmacro try-effect-throwable*
   "Like try-effect* but catches ANY Throwable (not just Exception) on the JVM.
@@ -373,6 +413,21 @@
     #?(:clj Exception :default nil)
     (resolve-catch-class c)))
 
+(defn- clause-catch-sym
+  "The symbol a `try-ordered` clause catches on: the host's Exception for
+   `:else`, the clause's own symbol on ClojureScript (there is no class to
+   resolve, and `class?` is JVM-only), else the resolved class's name so the
+   emitted `catch` is the canonical one."
+  [cljs? c]
+  (if (= :else c)
+    (host-exception cljs?)
+    (if cljs?
+      c
+      (let [rc (resolve-catch-class c)]
+        (if #?(:cljs false :default (class? rc))
+          (symbol (.getName ^Class rc))
+          c)))))
+
 (defn- check-try-ordered-clauses!
   "Refuse, at macroexpansion, a clause the JVM would never reach: a subclass
    listed after its superclass (the earlier catch already claims every
@@ -454,14 +509,7 @@
           e#   (gensym "e")
           catches
           (for [[c h] clauses]
-            (let [catch-sym
-                  (if (= :else c)
-                    (host-exception cljs?)
-                    (if cljs?
-                      c
-                      (let [rc (resolve-catch-class c)]
-                        (if (class? rc) (symbol (.getName ^Class rc)) c))))]
-              `(catch ~catch-sym ~e# (~h ~e# ~ctx#))))]
+            `(catch ~(clause-catch-sym cljs? c) ~e# (~h ~e# ~ctx#)))]
       `(let [~ctx# ~ctx]
          (try
            (do ~@body)

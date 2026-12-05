@@ -105,7 +105,7 @@
 
 (def ^:private cloture-agrees-at-least
   "Cases the cloture arm reproduced on 2026-08-19 — all of them. A ratchet."
-  71)
+  113)
 
 (defn- parse-arm-output
   "The arm's verdict as {:kind :agrees :total :unloadable}, or nil when it
