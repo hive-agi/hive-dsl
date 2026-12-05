@@ -17,6 +17,11 @@
 ;;;;   portable-check: PASS n/n
 ;;;;   portable-check: FAIL k/n           (plus one line per divergence)
 ;;;;   portable-check: LOAD-FAIL k/n      (the oracle namespaces are unusable)
+;;;;
+;;;; When cloture ITSELF cannot load (no quicklisp, no [:] CLOTURE_ROOT, a
+;;;; broken checkout) the arm still prints a verdict -- `load-fail cloture ::
+;;;; <condition>' and LOAD-FAIL 0/<core-files> -- rather than dying in the
+;;;; SBCL debugger with no verdict at all.
 
 (require :asdf)
 
@@ -86,13 +91,25 @@
     (format t "~&load-fail ~a :: ~a~%"
             (car failure) (one-line (princ-to-string (cdr failure))))))
 
-(uiop:symbol-call '#:ql '#:quickload "cloture" :verbose nil)
-
 (let ((cloture-root (uiop:getenv "CLOTURE_ROOT")))
   (when cloture-root
     (pushnew (uiop:ensure-directory-pathname cloture-root)
              asdf:*central-registry*
              :test #'equal)))
+
+(defparameter *cloture-failure* nil
+  "The condition that stopped cloture itself from loading, or NIL.
+
+   Without this the arm died inside the SBCL debugger on a host with no
+   quicklisp, printing no verdict at all -- so the caller reported 'the arm
+   printed no verdict' instead of the one fact that mattered: cloture is
+   not loadable here. A failed load now degrades to the LOAD-FAIL verdict
+   the caller already understands.")
+
+(setf *cloture-failure*
+      (handler-case (progn (uiop:symbol-call '#:ql '#:quickload "cloture" :verbose nil)
+                           nil)
+        (error (e) e)))
 
 (defun clj-eval (source package-name)
   "Evaluate SOURCE, read as Clojure, inside PACKAGE-NAME's namespace.
@@ -132,12 +149,19 @@
                 (format t "  ~a unprintable :: ~a~%"
                         id (one-line (princ-to-string e))))))))))
 
-(let* ((core-failures (load-all *core-files*))
-       (oracle-failures (load-all *oracle-files*)))
-  (report-failures (append core-failures oracle-failures))
-  (if oracle-failures
-      (format t "~&portable-check: LOAD-FAIL ~a/~a~%"
-              (- (length *oracle-files*) (length oracle-failures))
-              (length *oracle-files*))
-      (verdict))
-  (finish-output))
+(if *cloture-failure*
+    ;; cloture itself would not load: every source is unloadable and the
+    ;; verdict is LOAD-FAIL, with the reason named.
+    (progn
+      (format t "~&load-fail cloture :: ~a~%"
+              (one-line (princ-to-string *cloture-failure*)))
+      (format t "~&portable-check: LOAD-FAIL 0/~a~%" (length *core-files*)))
+    (let* ((core-failures (load-all *core-files*))
+           (oracle-failures (load-all *oracle-files*)))
+      (report-failures (append core-failures oracle-failures))
+      (if oracle-failures
+          (format t "~&portable-check: LOAD-FAIL ~a/~a~%"
+                  (- (length *oracle-files*) (length oracle-failures))
+                  (length *oracle-files*))
+          (verdict))))
+(finish-output)

@@ -299,8 +299,22 @@
    'number? number? 'pos-int? pos-int? 'seq? seq? 'sequential? sequential?
    'set? set? 'string? string? 'symbol? symbol? 'vector? vector?
    'ifn? ifn? 'coll? coll? 'some? some?
-   'associative? associative? 'seqable? seqable? 'ident? ident?
-   'uuid? uuid? 'inst? inst?})
+   ;; associative? is exported but left UNDEFINED on the class-free hosts:
+   ;; clo[t]ure (and the native runtimes) export the name without a definition,
+   ;; so evaluating it there throws "The variable clojure.core/associative? is
+   ;; unbound" and takes the whole namespace down with it. The fallback is
+   ;; malli's own meaning of :associative -- a map or a vector -- so validation
+   ;; is unchanged everywhere the real predicate exists.
+   'associative? #?(:clj associative? :cljs associative?
+                    :default (fn [x] (or (map? x) (vector? x))))
+   'seqable? seqable? 'ident? ident?
+   ;; uuid? and inst? are undefined on the same hosts, for the same reason.
+   ;; uuid? falls back to string?, which is what malli's :uuid means to NAME
+   ;; (a uuid as text); inst? falls back to nil?/string?/number?, malli's
+   ;; :inst being a point in time that a native host holds as text or millis.
+   'uuid? #?(:clj uuid? :cljs uuid? :default string?)
+   'inst? #?(:clj inst? :cljs inst?
+             :default (fn [x] (or (nil? x) (string? x) (number? x))))})
 
 (def validate-only-preds
   "Table entries whose malli schema compiles but has NO generator (measured:
@@ -436,10 +450,16 @@
     `(do
        (def ~(vary-meta type-name
                         (fn [m]
-                          (cond-> (assoc m
+                          ;; Written as a plain let rather than cond->: clo[t]ure
+                          ;; mis-expands a threaded (assoc k v), reaching assoc at
+                          ;; arity 2 ("assoc got 2 args, which is the wrong
+                          ;; arity") and refusing the whole defining namespace.
+                          (let [m (assoc m
                                          :doc (or docstring (str "ADT type " type-kw))
-                                         :adt-type type-kw)
-                            (:ns &env) (assoc :adt-variants variant-kws))))
+                                         :adt-type type-kw)]
+                            (if (:ns &env)
+                              (assoc m :adt-variants variant-kws)
+                              m))))
          {:type ~type-kw
           :variants (set ~variant-kws)
           :schemas ~schemas-form})

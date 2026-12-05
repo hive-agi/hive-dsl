@@ -30,6 +30,18 @@
                       metosin/malli {:mvn/version "0.20.3"}}
          :main-opts ["-m" "hive-dsl.cljs-check"]}
 
+  ;; The COLD ClojureScript compile gate (scripts/cljs-check.sh runs it): one
+  ;; node-target compile of test/hive_dsl/cljs_result_probe.cljs, which expands
+  ;; every macro of hive-dsl.result that picks a host form at macroexpansion
+  ;; time. A namespace the compiler does not recompile prints no warning, so
+  ;; the gate removes the analysis cache and gives the compiler a fresh
+  ;; user.home before building; any WARNING fails it.
+  :cljs-cold {:extra-paths ["test"]
+              :extra-deps {org.clojure/clojurescript {:mvn/version "1.12.145"}}
+              :main-opts ["-m" "cljs.main"
+                          "-co" "{:target :nodejs, :output-to \"target/cljs-cold/main.js\", :output-dir \"target/cljs-cold/out\", :optimizations :none, :verbose false}"
+                          "-c" "hive-dsl.cljs-result-probe"]}
+
   ;; Typed Clojure checker - dev-only, never in base :deps. Powers the gated
   ;; rung-3 tests: clojure -M:test:typed
   :typed {:extra-deps {org.typedclojure/typed.clj.checker {:mvn/version "1.4.0"}}}
