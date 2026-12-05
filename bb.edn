@@ -4,4 +4,11 @@
  {test:bb {:doc "ADT fixture proof under babashka (generated funeraria legal namespace)"
            :extra-paths ["test"]
            :requires ([hive-dsl.bb-runner :as runner])
-           :task (runner/-main)}}}
+           :task (runner/-main)}
+
+  ;; The COLD ClojureScript compile gate. bb only launches it: the compile is
+  ;; a clojure + node job (scripts/cljs-check.sh), because a .cljc library's
+  ;; macro-time host probes only warn on a cold build of a real consumer.
+  cljs:check
+  {:doc "Cold ClojureScript compile gate: any warning fails (needs node)"
+   :task (shell "scripts/cljs-check.sh")}}}
