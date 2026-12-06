@@ -1,5 +1,6 @@
 (ns hive-dsl.resolve-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string]
+            [clojure.test :refer [deftest is testing]]
             [hive-dsl.resolve :as sut]))
 
 (deftest resolves-a-present-symbol
