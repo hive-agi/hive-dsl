@@ -9,7 +9,8 @@
 ;;
 ;; SPDX-License-Identifier: MIT
 
-(defn try-resolve
+(defn ^{:malli/schema '[:=> [:cat :qualified-symbol] [:maybe [:fn var?]]]}
+  try-resolve
   "Fully-qualified symbol -> its Var, or nil. Never throws.
 
    `rescue` catches ANY Throwable, and that is load-bearing rather than
