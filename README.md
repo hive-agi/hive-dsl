@@ -121,6 +121,7 @@ projections of it.
 | `hive-dsl.gate` | Permit gate returning Results |
 | `hive-dsl.lifecycle` | Start/stop scopes, managed executors and channels |
 | `hive-dsl.managed-channel` | `core.async` channels owned by a scope — pub/sub and go-loops that close cleanly |
+| `hive-dsl.threads` | Daemon thread factory, scheduler and executor, with optional uncaught-exception handler and exact-name mode |
 | `hive-dsl.resource` | Acquire/release scopes |
 | `hive-dsl.batch` | Transaction batching with a transparent batch scope |
 | `hive-dsl.context.identity` | Caller-id and project-scope encoding |
