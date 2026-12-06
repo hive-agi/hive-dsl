@@ -1,9 +1,10 @@
 (ns hive-dsl.threads
   "Daemon thread factories, schedulers and executors.
 
-   Every thread made here is a daemon, is named `<name>-<n>` with a counter
-   that starts at 1 per factory, and optionally reports an escaping throwable
-   to an uncaught-exception handler.
+   Every thread made here is a daemon. By default it is named `<name>-<n>`
+   with a counter that starts at 1 per factory; with `:counter? false` it
+   carries the bare `<name>`. It optionally reports an escaping throwable to
+   an uncaught-exception handler.
 
    JVM only, like hive-dsl.lifecycle and hive-dsl.gate."
   (:import [java.util.concurrent Executors ExecutorService
