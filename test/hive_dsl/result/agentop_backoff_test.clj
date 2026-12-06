@@ -125,6 +125,70 @@
     (is (= (vec (repeat 7 0)) (mapv #(ref-chain {:backoff-ms []} %) attempts)))
     (is (= (vec (repeat 7 0)) (schedule {:table [] :first-attempt 1})))))
 
+;; -----------------------------------------------------------------------------
+;; hive-ingestor: four more copies, every one 1-based
+;; -----------------------------------------------------------------------------
+
+(def ^:private one-based (range 1 8))
+
+(defn- schedule-1
+  "backoff-delay-ms over attempts 1..7."
+  [opts]
+  (mapv #(a/backoff-delay-ms % opts) one-based))
+
+(defn- ref-pods
+  "hive-ingestor.runtime.pods/backoff-ms."
+  [base-ms n]
+  (* base-ms (bit-shift-left 1 (dec n))))
+
+(defn- ref-ocr
+  "hive-ingestor.extraction.ocr.retry/backoff-ms."
+  [{:keys [backoff-ms max-backoff-ms]} attempt]
+  (min (long max-backoff-ms)
+       (* (long backoff-ms) (bit-shift-left 1 (min 30 (dec (long attempt)))))))
+
+(defn- ref-rate-limit
+  "hive-ingestor.synthesis.llm/rate-limit-backoff-ms (base 2000, max 60000)."
+  [attempt]
+  (min 60000 (* 2000 (bit-shift-left 1 (max 0 (dec attempt))))))
+
+(defn- ref-linear
+  "hive-ingestor.synthesis.llm/linear-backoff-ms."
+  [attempt]
+  (* 1000 attempt))
+
+(deftest reproduces-hive-ingestor-pods-backoff-ms
+  (is (= (mapv #(ref-pods 500 %) one-based)
+         (schedule-1 {:base-ms 500 :factor 2 :first-attempt 1}))))
+
+(deftest reproduces-hive-ingestor-ocr-retry-backoff-ms
+  (let [policy {:backoff-ms 2000 :max-backoff-ms 30000}]
+    (is (= [2000 4000 8000 16000 30000 30000 30000] (mapv #(ref-ocr policy %) one-based)))
+    (is (= (mapv #(ref-ocr policy %) one-based)
+           (schedule-1 {:base-ms 2000 :factor 2 :max-ms 30000 :first-attempt 1})))))
+
+(deftest reproduces-hive-ingestor-rate-limit-backoff-ms
+  (is (= (mapv ref-rate-limit (range 0 8))
+         (mapv #(a/backoff-delay-ms % {:base-ms 2000 :factor 2 :max-ms 60000
+                                       :first-attempt 1})
+               (range 0 8)))
+      "attempt 0 gets the base too, as (max 0 (dec attempt)) does"))
+
+(deftest reproduces-hive-ingestor-jev-table
+  (testing "the [1000 2000 4000] table, three waits then no more retries;
+            the (rand-int 250) the copy adds is jitter in ms, not a share"
+    (is (= [1000 2000 4000] (mapv #(a/backoff-delay-ms % {:table [1000 2000 4000]
+                                                           :first-attempt 1})
+                                  [1 2 3])))))
+
+(deftest a-linear-schedule-is-a-table-not-a-factor
+  (testing "hive-ingestor.synthesis.llm/linear-backoff-ms grows by addition,
+            which no :factor expresses; an explicit table of its first
+            :max values reproduces it"
+    (let [table (mapv ref-linear (range 1 6))]
+      (is (= table (mapv #(a/backoff-delay-ms % {:table table :first-attempt 1})
+                         (range 1 6)))))))
+
 (deftest feeds-retry-on
   (testing "retry-on's :backoff-ms (1-based attempt) takes the schedule as a 1-arg fn"
     (let [waits (atom [])
