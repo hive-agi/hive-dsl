@@ -29,7 +29,8 @@
             [hive-dsl.bounded-atom]
             [hive-dsl.lifecycle]
             [hive-dsl.gate]
-            [hive-dsl.managed-channel]))
+            [hive-dsl.managed-channel]
+            [hive-dsl.threads]))
 
 (def contracted-namespaces
   "Every namespace under src whose defns carry :malli/schema metadata."
@@ -37,7 +38,7 @@
     hive-dsl.result.spec hive-dsl.adt hive-dsl.adt.schema hive-dsl.coerce
     hive-dsl.context.identity hive-dsl.typed.emit hive-dsl.batch
     hive-dsl.resource hive-dsl.bounded-atom hive-dsl.lifecycle hive-dsl.gate
-    hive-dsl.managed-channel])
+    hive-dsl.managed-channel hive-dsl.threads])
 
 ;; Registers every :malli/schema in the registry the gate reads.
 (mi/collect! {:ns contracted-namespaces})
