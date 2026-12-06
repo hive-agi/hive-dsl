@@ -7,6 +7,8 @@
      tap          — side-effecting inspection (identity for Result value)
      recover      — Err -> Result via a recovery fn
      retry-on     — repeat a Result-producing thunk on matching Err
+     backoff-delay-ms — pure retry schedule: exponential or table, capped,
+                    optional jitter from an injected random source
      fan-in       — combine coll<Result<a>> into Result<vector<a>>
      with-budget  — atomically deduct cost from a budget atom before op
      with-persona — bind *persona* for the duration of op; enrich Err
@@ -96,6 +98,75 @@
                 (let [ms (backoff-ms attempt)]
                   (when (pos? ms) (Thread/sleep (long ms))))
                 (recur (inc attempt)))))))
+
+;; =============================================================================
+;; backoff-delay-ms — the schedule retry-on's :backoff-ms asks for
+;; =============================================================================
+
+(def ^:private max-safe-ms
+  "2^53: the largest integer every host (a JS double included) holds exactly.
+   An uncapped schedule saturates here instead of overflowing."
+  9007199254740992)
+
+(defn- unit-draw
+  "(rand-fn) clamped into [0, 1]; 0 without a rand-fn."
+  [rand-fn]
+  (if rand-fn
+    (min 1.0 (max 0.0 (double (rand-fn))))
+    0.0))
+
+(defn ^{:malli/schema '[:=> [:cat int?
+                             [:map
+                              [:base-ms {:optional true} [:and number? [:>= 0]]]
+                              [:factor {:optional true} [:and number? [:>= 1]]]
+                              [:max-ms {:optional true} [:maybe [:and number? [:>= 0]]]]
+                              [:first-attempt {:optional true} int?]
+                              [:table {:optional true} [:sequential [:and number? [:>= 0]]]]
+                              [:jitter {:optional true} [:and number? [:>= 0]]]
+                              [:rand-fn {:optional true} ifn?]]]
+                        nat-int?]}
+  backoff-delay-ms
+  "Pure. The wait in ms before the retry after `attempt`.
+
+   n = max(0, attempt - :first-attempt), then
+     exponential (default): :base-ms * :factor^n
+     table (:table given):  (nth :table n), the last entry repeating past the
+                            end; an empty table is 0
+   capped at :max-ms (no cap when absent; the value saturates at 2^53 either
+   way), plus the jitter share: capped * :jitter * draw, draw = (:rand-fn)
+   clamped into [0, 1]. The result is truncated to a whole number of ms.
+
+   Options:
+     :base-ms       — first delay (>= 0). Default 0.
+     :factor        — growth per attempt (>= 1). Default 2.
+     :max-ms        — cap on the delay before jitter. Default none.
+     :first-attempt — the attempt number that gets :base-ms. Default 0; pass
+                      1 for 1-based counters (retry-on passes attempt >= 1).
+                      Attempts below it also get :base-ms.
+     :table         — explicit delays, used instead of base * factor^n.
+     :jitter        — fraction of the capped delay added at most. Default 0.
+     :rand-fn       — 0-arg fn returning a draw in [0, 1), e.g. `rand`. The
+                      randomness is injected so the function stays pure:
+                      without :rand-fn no jitter is added, whatever :jitter.
+
+   Without jitter the delay never decreases as attempt grows (any :factor
+   >= 1, any sorted :table) and never exceeds :max-ms; with jitter it stays
+   within :max-ms * (1 + :jitter).
+
+   Feeds retry-on directly:
+     (retry-on thunk {:max 5 :backoff-ms #(backoff-delay-ms % {:base-ms 200
+                                                              :max-ms 5000
+                                                              :first-attempt 1})})"
+  [attempt {:keys [base-ms factor max-ms first-attempt table jitter rand-fn]
+            :or   {base-ms 0 factor 2 first-attempt 0 jitter 0}}]
+  (let [n      (max 0 (- attempt first-attempt))
+        raw    (cond
+                 (some? table)  (if (seq table) (nth table (min n (dec (count table)))) 0)
+                 (zero? base-ms) 0
+                 :else           (* (double base-ms) (Math/pow (double factor) (double n))))
+        capped (min raw max-safe-ms (if (some? max-ms) max-ms max-safe-ms))
+        extra  (if (pos? jitter) (* capped jitter (unit-draw rand-fn)) 0)]
+    (long (+ capped extra))))
 
 ;; =============================================================================
 ;; fan-in / fan-out — parallel composition
