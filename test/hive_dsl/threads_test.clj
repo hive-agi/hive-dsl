@@ -3,9 +3,11 @@
             [clojure.test.check.clojure-test :refer [defspec]]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
+            [malli.instrument :as mi]
             [hive-dsl.threads :as threads])
   (:import [java.util.concurrent Callable CountDownLatch ExecutorService Future
-            ScheduledExecutorService ThreadFactory TimeUnit]))
+            ScheduledExecutorService ScheduledThreadPoolExecutor ThreadFactory
+            TimeUnit]))
 
 (def ^:private gen-prefix
   (gen/fmap #(apply str "t-" %) (gen/vector gen/char-alphanumeric 1 12)))
@@ -99,3 +101,67 @@
       (.execute ex ^Runnable (fn [] (throw (IllegalStateException. "x"))))
       (is (instance? IllegalStateException (deref seen 2000 nil)))
       (finally (.shutdownNow ex)))))
+
+(deftest factory-exact-name-mode-test
+  (testing ":counter? false gives every thread the bare name"
+    (let [ts (spawn-all (threads/daemon-thread-factory {:name "bare" :counter? false}) 3)]
+      (is (= ["bare" "bare" "bare"] (mapv #(.getName ^Thread %) ts)))
+      (is (every? #(.isDaemon ^Thread %) ts))))
+  (testing "the default stays counted"
+    (let [ts (spawn-all (threads/daemon-thread-factory {:name "cnt"}) 2)]
+      (is (= ["cnt-1" "cnt-2"] (mapv #(.getName ^Thread %) ts))))))
+
+(deftest scheduler-exact-name-mode-test
+  (let [^ScheduledExecutorService s (threads/daemon-scheduler {:name "sbare" :counter? false})]
+    (try
+      (is (= ["sbare" true]
+             (.get (.schedule s ^Callable thread-info 1 TimeUnit/MILLISECONDS) 2 TimeUnit/SECONDS)))
+      (finally (.shutdownNow s))))
+  (let [^ScheduledExecutorService s (threads/daemon-scheduler
+                                     {:name "mbare" :pool-size 3 :counter? false})
+        gate (CountDownLatch. 3)]
+    (try
+      (let [task  (fn []
+                    (.countDown gate)
+                    (.await gate 2 TimeUnit/SECONDS)
+                    (.getName (Thread/currentThread)))
+            futs  (mapv (fn [_] (.schedule s ^Callable task 0 TimeUnit/MILLISECONDS)) (range 3))
+            names (set (map #(.get ^Future % 3 TimeUnit/SECONDS) futs))]
+        (is (= #{"mbare"} names)))
+      (finally (.shutdownNow s)))))
+
+(deftest executor-exact-name-mode-test
+  (let [^ExecutorService ex (threads/daemon-executor {:name "ebare" :counter? false})]
+    (try
+      (is (= ["ebare" true] (.get (.submit ex ^Callable thread-info) 2 TimeUnit/SECONDS)))
+      (finally (.shutdownNow ex)))))
+
+(deftest scheduler-pool-size-one-is-single-thread-wrapper-test
+  (let [one (threads/daemon-scheduler {:name "one"})
+        two (threads/daemon-scheduler {:name "two" :pool-size 2})]
+    (try
+      (is (not (instance? ScheduledThreadPoolExecutor one))
+          "size 1 is what newSingleThreadScheduledExecutor returns")
+      (is (instance? ScheduledThreadPoolExecutor two))
+      (finally
+        (.shutdownNow ^ScheduledExecutorService one)
+        (.shutdownNow ^ScheduledExecutorService two)))))
+
+(defn- with-instrumented [f]
+  (mi/collect! {:ns ['hive-dsl.threads]})
+  (mi/instrument! {:filters [(mi/-filter-ns 'hive-dsl.threads)]})
+  (try (f) (finally (mi/unstrument! {:filters [(mi/-filter-ns 'hive-dsl.threads)]}))))
+
+(deftest blank-name-is-refused-test
+  (with-instrumented
+    (fn []
+      (doseq [blank ["" "  "]]
+        (testing (pr-str blank)
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (threads/daemon-thread-factory {:name blank})))
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (threads/daemon-scheduler {:name blank})))
+          (is (thrown? clojure.lang.ExceptionInfo
+                       (threads/daemon-executor {:name blank})))))
+      (testing "a non-blank name is accepted"
+        (is (some? (threads/daemon-thread-factory {:name "ok"})))))))

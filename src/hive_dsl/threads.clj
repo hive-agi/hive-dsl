@@ -7,24 +7,31 @@
 
    JVM only, like hive-dsl.lifecycle and hive-dsl.gate."
   (:import [java.util.concurrent Executors ExecutorService
-            ScheduledExecutorService ThreadFactory]))
+            ScheduledExecutorService ThreadFactory]
+           [java.util.concurrent.atomic AtomicLong]))
 
 (defn ^{:malli/schema '[:=> [:cat [:map
-                                   [:name :string]
-                                   [:uncaught-handler {:optional true} [:maybe ifn?]]]]
-                        :some]}
+                                   [:name [:and :string [:re #"\S"]]]
+                                   [:counter? {:optional true} :boolean]
+                                   [:uncaught-handler {:optional true}
+                                    [:maybe [:=> [:cat :any :any] :any]]]]]
+                        [:fn (fn [x] (contains? (set (map str (supers (class x)))) "interface java.util.concurrent.ThreadFactory"))]]}
   daemon-thread-factory
-  "A ThreadFactory whose threads are daemon and named `<name>-<n>`.
+  "A ThreadFactory whose threads are daemon and named `<name>-<n>`, or the bare
+   `<name>` when `:counter?` is false.
 
    Options:
-     :name              thread-name prefix (required)
+     :name              thread-name prefix, non-blank (required)
+     :counter?          number the threads `<name>-<n>` (default true); false
+                        gives every thread the bare name
      :uncaught-handler  (fn [thread throwable]) called when a throwable escapes
                         a thread of this factory (default: the JVM's)"
-  ^ThreadFactory [{:keys [name uncaught-handler]}]
-  (let [counter (atom 0)]
+  ^ThreadFactory [{:keys [name uncaught-handler counter?] :or {counter? true}}]
+  (let [counter (AtomicLong. 0)]
     (reify ThreadFactory
       (newThread [_ runnable]
-        (let [t (Thread. ^Runnable runnable ^String (str name "-" (swap! counter inc)))]
+        (let [tname (if counter? (str name "-" (.incrementAndGet counter)) (str name))
+              t     (Thread. ^Runnable runnable ^String tname)]
           (.setDaemon t true)
           (when uncaught-handler
             (.setUncaughtExceptionHandler
@@ -34,30 +41,43 @@
           t)))))
 
 (defn ^{:malli/schema '[:=> [:cat [:map
-                                   [:name :string]
+                                   [:name [:and :string [:re #"\S"]]]
                                    [:pool-size {:optional true} pos-int?]
-                                   [:uncaught-handler {:optional true} [:maybe ifn?]]]]
-                        :some]}
+                                   [:counter? {:optional true} :boolean]
+                                   [:uncaught-handler {:optional true}
+                                    [:maybe [:=> [:cat :any :any] :any]]]]]
+                        [:fn (fn [x] (contains? (set (map str (supers (class x)))) "interface java.util.concurrent.ScheduledExecutorService"))]]}
   daemon-scheduler
-  "A ScheduledExecutorService whose threads are daemon and named `<name>-<n>`.
+  "A ScheduledExecutorService whose threads are daemon and named `<name>-<n>`
+   (bare `<name>` when `:counter?` is false).
+
+   Pool size 1 is what `Executors/newSingleThreadScheduledExecutor` returns,
+   larger sizes `Executors/newScheduledThreadPool`.
 
    Options:
-     :name              thread-name prefix (required)
+     :name              thread-name prefix, non-blank (required)
      :pool-size         number of threads (default 1)
+     :counter?          see `daemon-thread-factory`
      :uncaught-handler  see `daemon-thread-factory`"
   ^ScheduledExecutorService [{:keys [pool-size] :or {pool-size 1} :as opts}]
-  (Executors/newScheduledThreadPool (int pool-size) (daemon-thread-factory opts)))
+  (let [factory (daemon-thread-factory opts)]
+    (if (== 1 pool-size)
+      (Executors/newSingleThreadScheduledExecutor factory)
+      (Executors/newScheduledThreadPool (int pool-size) factory))))
 
 (defn ^{:malli/schema '[:=> [:cat [:map
-                                   [:name :string]
-                                   [:uncaught-handler {:optional true} [:maybe ifn?]]]]
-                        :some]}
+                                   [:name [:and :string [:re #"\S"]]]
+                                   [:counter? {:optional true} :boolean]
+                                   [:uncaught-handler {:optional true}
+                                    [:maybe [:=> [:cat :any :any] :any]]]]]
+                        [:fn (fn [x] (contains? (set (map str (supers (class x)))) "interface java.util.concurrent.ExecutorService"))]]}
   daemon-executor
   "An unbounded cached-thread ExecutorService whose threads are daemon and
-   named `<name>-<n>`.
+   named `<name>-<n>` (bare `<name>` when `:counter?` is false).
 
    Options:
-     :name              thread-name prefix (required)
+     :name              thread-name prefix, non-blank (required)
+     :counter?          see `daemon-thread-factory`
      :uncaught-handler  see `daemon-thread-factory`"
   ^ExecutorService [opts]
   (Executors/newCachedThreadPool (daemon-thread-factory opts)))
