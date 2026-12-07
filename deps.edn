@@ -20,8 +20,16 @@
                       io.github.hive-agi/hive-schemas
                       {:mvn/version "0.2.2"
                        :exclusions [io.github.hive-agi/hive-dsl]}
-                      clj-kondo/clj-kondo {:mvn/version "2026.08.04"}}
+                      clj-kondo/clj-kondo {:mvn/version "2026.08.04"}
+                      ;; the complexity ratchet reads src/ with rewrite-clj
+                      rewrite-clj/rewrite-clj {:mvn/version "1.3.59"}}
          :main-opts ["-m" "cognitect.test-runner"]}
+
+  ;; complexity ratchet: `clojure -M:ratchet` lowers the baseline rows,
+  ;; `clojure -M:ratchet --init` writes every live row (first run only)
+  :ratchet {:extra-paths ["test"]
+            :extra-deps {rewrite-clj/rewrite-clj {:mvn/version "1.3.59"}}
+            :main-opts ["-m" "hive-ratchet.complexity"]}
 
   ;; ClojureScript (node target, no browser) proof of the ADT surface against
   ;; the generated funeraria legal namespace: clojure -M:cljs
