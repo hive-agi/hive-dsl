@@ -1,0 +1,24 @@
+name: pr
+
+# Pull-request check. The job is defined once, in hive-agi/hive-build
+# .github/workflows/pr-ci.yml; this file only calls it. Bump the pinned
+# commit there, never copy its steps here.
+
+on:
+  pull_request:
+    branches: [staging, main]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: hive-agi/hive-build/.github/workflows/pr-ci.yml@96221008d34e1caf097e018634512fabce273f1c
+    secrets:
+      MAVEN_USERNAME: ${{ secrets.MAVEN_USERNAME }}
+      MAVEN_TOKEN: ${{ secrets.MAVEN_TOKEN }}
