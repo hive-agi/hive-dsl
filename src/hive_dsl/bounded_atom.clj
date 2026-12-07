@@ -246,17 +246,38 @@
 ;; Core operations
 ;; =============================================================================
 
+(defn- touch-present
+  "Touch k in m only if k is still there. bget decides from an earlier read,
+   so k may have been removed since; update would put it back as a bare
+   {:last-accessed T} (no :data, no :created-at)."
+  [m k]
+  (if-let [current (get m k)]
+    (assoc m k (touch-entry current))
+    m))
+
+(defn- dissoc-same
+  "Remove k from m only if it still holds the very entry that was judged
+   expired. A concurrent rewrite of k since that read must survive."
+  [m k entry]
+  (if (identical? entry (get m k))
+    (dissoc m k)
+    m))
+
 (defn ^{:malli/schema '[:=> [:cat [:map [:atom :some] [:opts :map]] :any] :any]} bget
   "Get entry data by key. Touches the entry (updates :last-accessed).
-   Returns the data value or nil if not found / expired."
+   Returns the data value or nil if not found / expired.
+
+   The answer comes from one read of the map; the write-back is a second
+   swap!, which re-checks the map it actually swaps (touch-present,
+   dissoc-same), so a writer landing between the two is never undone."
   [batom k]
   (let [{:keys [atom opts]} batom
         {:keys [ttl-ms]} opts
         entry (get @atom k)]
     (when entry
       (if (expired? entry ttl-ms)
-        (do (swap! atom dissoc k) nil)
-        (do (swap! atom update k touch-entry)
+        (do (swap! atom dissoc-same k entry) nil)
+        (do (swap! atom touch-present k)
             (:data entry))))))
 
 (defn ^{:malli/schema '[:=> [:cat [:map [:atom :some] [:opts :map]] :any :any]
