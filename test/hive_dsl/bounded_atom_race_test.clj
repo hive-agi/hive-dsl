@@ -6,7 +6,17 @@
    a map bget no longer sees. Each test parks the reader thread inside
    expired? (which runs exactly in that window), runs the writer on the test
    thread, then releases the reader. Latches only, no sleeps: the order is
-   forced, never hoped for."
+   forced, never hoped for.
+
+   Deliberate coupling: bget-around-writer depends on bget calling the
+   private var hive-dsl.bounded-atom/expired? exactly once, between its read
+   of the map and its write-back swap!. If a refactor drops that call, or
+   direct-linking bypasses the redef, the reader never parks and the 10 s
+   latch await throws: the test ERRORS. A 10 s latch timeout after a
+   refactor of bget is that intended tripwire, not a flake. Do not raise
+   the timeout; re-point the park at bget's new read-to-swap window (a
+   refactor that moves expired? elsewhere needs the same re-pointing, or
+   the park no longer sits in the window under test)."
   (:require [clojure.test :refer [deftest testing is]]
             [hive-dsl.bounded-atom :as ba])
   (:import [java.util.concurrent CountDownLatch TimeUnit]))
