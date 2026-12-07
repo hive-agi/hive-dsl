@@ -257,7 +257,14 @@
 
 (defn- dissoc-same
   "Remove k from m only if it still holds the very entry that was judged
-   expired. A concurrent rewrite of k since that read must survive."
+   expired. A concurrent rewrite of k since that read must survive.
+
+   identical? is deliberate: only the exact entry value that was read and
+   judged may be removed, never a newer value of k. Its cost: if a
+   concurrent bget judged the same entry live a moment before the TTL
+   boundary and touched it (a new entry value), this call does not reclaim
+   it, and the expired entry stays until the next bget or sweep. That is a
+   missed reclaim, never a wrong answer."
   [m k entry]
   (if (identical? entry (get m k))
     (dissoc m k)
