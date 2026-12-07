@@ -77,11 +77,22 @@
   [entry]
   (assoc entry :last-accessed (now-ms)))
 
+(defn- expired-at?
+  "True if entry has exceeded ttl-ms at time now. An entry without a numeric
+   :created-at counts as expired: its age cannot be known, and the raw-entry
+   paths (bounded-swap!, bounded-reset!) accept whatever the caller hands
+   them. Treating it as expired evicts it on the next TTL scan, where
+   arithmetic on a nil :created-at would throw and poison every write."
+  [now entry ttl-ms]
+  (let [created-at (:created-at entry)]
+    (or (not (number? created-at))
+        (> (- now created-at) ttl-ms))))
+
 (defn- expired?
-  "True if entry has exceeded the TTL."
+  "True if entry has exceeded the TTL (see expired-at?)."
   [entry ttl-ms]
   (when ttl-ms
-    (> (- (now-ms) (:created-at entry)) ttl-ms)))
+    (expired-at? (now-ms) entry ttl-ms)))
 
 ;; =============================================================================
 ;; Eviction logic
@@ -95,7 +106,7 @@
     (let [now (now-ms)
           expired-keys (into []
                              (comp (filter (fn [[_ entry]]
-                                            (> (- now (:created-at entry)) ttl-ms)))
+                                            (expired-at? now entry ttl-ms)))
                                    (map key))
                              m)
           n (count expired-keys)]
@@ -142,11 +153,15 @@
    it stays off the O(1) hot write path. The cached value is a lower bound on
    the true earliest expiry (inserts only add later-expiring entries, so it
    never needs lowering between scans); a cold/stale cache merely costs an
-   extra scan, never a missed one."
+   extra scan, never a missed one. An entry without a numeric :created-at
+   (evict-expired normally removes it first) counts as created at 0, so the
+   cache reads as due and the next write scans it out; it never throws."
   [m ttl-ms]
   (if (or (not ttl-ms) (empty? m))
     (vary-meta m dissoc :next-expiry)
-    (let [earliest (reduce-kv (fn [acc _ entry] (min acc (long (:created-at entry))))
+    (let [earliest (reduce-kv (fn [acc _ entry]
+                                (let [created-at (:created-at entry)]
+                                  (min acc (if (number? created-at) (long created-at) 0))))
                               Long/MAX_VALUE m)]
       (vary-meta m assoc :next-expiry (+ earliest (long ttl-ms))))))
 
@@ -405,11 +420,25 @@
                                          [:remaining nat-int?] [:duration-ms number?]]]]}
   sweep-all!
   "Iterate all registered bounded atoms, evict expired entries.
-   Returns vector of per-atom stats."
+   Returns vector of per-atom stats, one row per registered atom.
+
+   Each atom is swept on its own: an atom whose sweep throws does not stop
+   the sweep of the atoms after it. Its row is
+   {:name name-kw :evicted-count 0 :remaining 0 :duration-ms 0.0
+    :error \"<exception class>: <message>\"},
+   so the failure reaches the caller (and the scheduler's
+   :on-sweep-complete) instead of vanishing."
   []
   (let [registry @sweepable-registry]
     (mapv (fn [[name-kw batom]]
-            (sweep! batom name-kw))
+            (try
+              (sweep! batom name-kw)
+              (catch Exception e
+                {:name          name-kw
+                 :evicted-count 0
+                 :remaining     0
+                 :duration-ms   0.0
+                 :error         (str (.getName (class e)) ": " (ex-message e))})))
           registry)))
 
 ;; =============================================================================
