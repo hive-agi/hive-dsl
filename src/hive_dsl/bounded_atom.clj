@@ -77,15 +77,19 @@
   [entry]
   (assoc entry :last-accessed (now-ms)))
 
+(defn- finite-number?
+  "True for a number that is not NaN or an infinity."
+  [x]
+  (and (number? x) (Double/isFinite (double x))))
+
 (defn- expired-at?
-  "True if entry has exceeded ttl-ms at time now. An entry without a numeric
-   :created-at counts as expired: its age cannot be known, and the raw-entry
-   paths (bounded-swap!, bounded-reset!) accept whatever the caller hands
-   them. Treating it as expired evicts it on the next TTL scan, where
-   arithmetic on a nil :created-at would throw and poison every write."
+  "True if entry has exceeded ttl-ms at time now. A :created-at that is not a
+   finite number (nil, a string, NaN, an infinity; bounded-swap! and
+   bounded-reset! take raw entries) means expired: its age is unknown, and
+   arithmetic on it would throw (nil) or never expire it (NaN, Infinity)."
   [now entry ttl-ms]
   (let [created-at (:created-at entry)]
-    (or (not (number? created-at))
+    (or (not (finite-number? created-at))
         (> (- now created-at) ttl-ms))))
 
 (defn- expired?
@@ -114,19 +118,19 @@
         [m 0]
         [(apply dissoc m expired-keys) n]))))
 
+(defn- entry-time
+  "Timestamp k of entry as a sort key; one that is not a finite number sorts
+   as the oldest, so the capacity sort never compares a string with a number."
+  [entry k]
+  (let [t (get entry k)]
+    (if (finite-number? t) t Long/MIN_VALUE)))
+
 (defn- select-eviction-victims
-  "Select n keys to evict according to policy. Returns vector of keys."
+  "Select n keys to evict according to policy (:lru by :last-accessed, :fifo
+   by :created-at; :ttl never capacity-evicts). Returns vector of keys."
   [m n policy]
-  (case policy
-    :lru (->> m
-              (sort-by (fn [[_ entry]] (:last-accessed entry)))
-              (take n)
-              (mapv key))
-    :fifo (->> m
-               (sort-by (fn [[_ entry]] (:created-at entry)))
-               (take n)
-               (mapv key))
-    ;; :ttl — no capacity-based eviction, only TTL (handled separately)
+  (if-let [k ({:lru :last-accessed :fifo :created-at} policy)]
+    (->> m (sort-by (fn [[_ entry]] (entry-time entry k))) (take n) (mapv key))
     []))
 
 (defn- ttl-scan-due?
@@ -153,15 +157,15 @@
    it stays off the O(1) hot write path. The cached value is a lower bound on
    the true earliest expiry (inserts only add later-expiring entries, so it
    never needs lowering between scans); a cold/stale cache merely costs an
-   extra scan, never a missed one. An entry without a numeric :created-at
-   (evict-expired normally removes it first) counts as created at 0, so the
-   cache reads as due and the next write scans it out; it never throws."
+   extra scan, never a missed one. An entry without a finite :created-at
+   (evict-expired removes it first) counts as created at 0, so the cache
+   reads as due and the next write scans it out; it never throws."
   [m ttl-ms]
   (if (or (not ttl-ms) (empty? m))
     (vary-meta m dissoc :next-expiry)
     (let [earliest (reduce-kv (fn [acc _ entry]
                                 (let [created-at (:created-at entry)]
-                                  (min acc (if (number? created-at) (long created-at) 0))))
+                                  (min acc (if (finite-number? created-at) (long created-at) 0))))
                               Long/MAX_VALUE m)]
       (vary-meta m assoc :next-expiry (+ earliest (long ttl-ms))))))
 
@@ -262,13 +266,15 @@
 ;; =============================================================================
 
 (defn- touch-present
-  "Touch k in m only if k is still there. bget decides from an earlier read,
-   so k may have been removed since; update would put it back as a bare
-   {:last-accessed T} (no :data, no :created-at)."
+  "Touch k in m only if k is still there, as a map. bget decides from an
+   earlier read, so k may have been removed since; update would put it back
+   as a bare {:last-accessed T} (no :data, no :created-at). An entry that is
+   not a map is left as it is."
   [m k]
-  (if-let [current (get m k)]
-    (assoc m k (touch-entry current))
-    m))
+  (let [current (get m k)]
+    (if (map? current)
+      (assoc m k (touch-entry current))
+      m)))
 
 (defn- dissoc-same
   "Remove k from m only if it still holds the very entry that was judged
@@ -291,14 +297,18 @@
 
    The answer comes from one read of the map; the write-back is a second
    swap!, which re-checks the map it actually swaps (touch-present,
-   dissoc-same), so a writer landing between the two is never undone."
+   dissoc-same), so a writer landing between the two is never undone.
+   Removing an expired entry fires :on-evict with :reason :ttl."
   [batom k]
   (let [{:keys [atom opts]} batom
         {:keys [ttl-ms]} opts
         entry (get @atom k)]
     (when entry
       (if (expired? entry ttl-ms)
-        (do (swap! atom dissoc-same k entry) nil)
+        (let [[old new] (swap-vals! atom dissoc-same k entry)]
+          (when-not (identical? old new)
+            (fire-on-evict! batom 1 :ttl (count new)))
+          nil)
         (do (swap! atom touch-present k)
             (:data entry))))))
 
@@ -397,48 +407,47 @@
   [batom name-kw]
   (let [{:keys [atom opts]} batom
         {:keys [ttl-ms on-sweep]} opts
-        start (System/nanoTime)]
-    (if-not ttl-ms
-      (let [result {:name name-kw :evicted-count 0 :remaining (count @atom)
-                    :duration-ms 0.0}]
-        (when on-sweep
-          (try (on-sweep result) (catch Exception _ nil)))
-        result)
-      (let [old-count (count @atom)
-            _ (swap! atom (fn [m] (first (evict-expired m ttl-ms))))
-            new-count (count @atom)
-            duration-ms (/ (- (System/nanoTime) start) 1e6)
-            result {:name name-kw
-                    :evicted-count (- old-count new-count)
-                    :remaining new-count
-                    :duration-ms duration-ms}]
-        (when on-sweep
-          (try (on-sweep result) (catch Exception _ nil)))
-        result))))
+        start     (System/nanoTime)
+        [old new] (if ttl-ms
+                    (swap-vals! atom (fn [m] (first (evict-expired m ttl-ms))))
+                    (let [m @atom] [m m]))
+        result    {:name          name-kw
+                   :evicted-count (- (count old) (count new))
+                   :remaining     (count new)
+                   :duration-ms   (if ttl-ms (/ (- (System/nanoTime) start) 1e6) 0.0)}]
+    (when on-sweep
+      (try (on-sweep result) (catch Exception _ nil)))
+    result))
+
+(defn- error-text
+  "\"<class>: <message>\" of a throwable."
+  [t]
+  (str (.getName (class t)) ": " (ex-message t)))
 
 (defn ^{:malli/schema '[:=> [:cat] [:vector [:map [:name :any] [:evicted-count int?]
-                                         [:remaining nat-int?] [:duration-ms number?]]]]}
+                                         [:remaining nat-int?] [:duration-ms number?]
+                                         [:error {:optional true} :string]]]]}
   sweep-all!
   "Iterate all registered bounded atoms, evict expired entries.
    Returns vector of per-atom stats, one row per registered atom.
 
-   Each atom is swept on its own: an atom whose sweep throws does not stop
-   the sweep of the atoms after it. Its row is
-   {:name name-kw :evicted-count 0 :remaining 0 :duration-ms 0.0
-    :error \"<exception class>: <message>\"},
-   so the failure reaches the caller (and the scheduler's
-   :on-sweep-complete) instead of vanishing."
+   Each atom is swept on its own: an atom whose sweep throws (any Throwable,
+   an Error included) does not stop the sweep of the atoms after it. Its row
+   is {:name name-kw :evicted-count 0 :remaining 0 :duration-ms 0.0
+       :error \"<class>: <message>\"}: :remaining 0 there means unknown, not
+   empty. The failure reaches the caller and the scheduler's
+   :on-sweep-complete; hive-dsl itself logs nothing."
   []
   (let [registry @sweepable-registry]
     (mapv (fn [[name-kw batom]]
             (try
               (sweep! batom name-kw)
-              (catch Exception e
+              (catch Throwable t
                 {:name          name-kw
                  :evicted-count 0
                  :remaining     0
                  :duration-ms   0.0
-                 :error         (str (.getName (class e)) ": " (ex-message e))})))
+                 :error         (error-text t)})))
           registry)))
 
 ;; =============================================================================
@@ -448,19 +457,20 @@
 (defonce ^:private *sweep-scheduler (atom nil))
 
 (defn ^{:malli/schema '[:=> [:cat] [:map [:running? :boolean] [:interval-ms [:maybe int?]]
-                                [:last-sweep-at :any] [:sweep-count nat-int?]]]}
+                                [:last-sweep-at :any] [:sweep-count nat-int?]
+                                [:last-error [:maybe [:map [:error :string] [:at :any]]]]]]}
   sweep-scheduler-status
-  "Return {:running? bool :interval-ms N :last-sweep-at inst :sweep-count N}"
+  "Return {:running? bool :interval-ms N :last-sweep-at inst :sweep-count N
+   :last-error {:error \"<class>: <message>\" :at inst} or nil}. :last-error
+   is the last Throwable a run or its :on-sweep-complete threw."
   []
-  (if-let [state @*sweep-scheduler]
-    {:running?      true
+  (let [state @*sweep-scheduler
+        s     (some-> state :sweep-state deref)]
+    {:running?      (some? state)
      :interval-ms   (:interval-ms state)
-     :last-sweep-at (:last-sweep-at state)
-     :sweep-count   (:sweep-count state)}
-    {:running?      false
-     :interval-ms   nil
-     :last-sweep-at nil
-     :sweep-count   0}))
+     :last-sweep-at (:last-sweep-at s)
+     :sweep-count   (:sweep-count s 0)
+     :last-error    (:last-error s)}))
 
 (defn ^{:malli/schema '[:=> [:cat] :nil]} stop-sweep-scheduler!
   "Stop periodic sweep. Idempotent."
@@ -471,6 +481,20 @@
       (catch Exception _ nil))
     (reset! *sweep-scheduler nil))
   nil)
+
+(defn- sweep-tick!
+  "One scheduler run: sweep-all!, count it, hand the rows to on-sweep-complete.
+   Catches every Throwable (one escaping a scheduleAtFixedRate task cancels
+   every later run) and keeps the last as :last-error {:error :at}."
+  [sweep-state on-sweep-complete]
+  (try
+    (let [results (sweep-all!)]
+      (swap! sweep-state #(-> % (update :sweep-count inc)
+                              (assoc :last-sweep-at (java.time.Instant/now))))
+      (when on-sweep-complete (on-sweep-complete results)))
+    (catch Throwable t
+      (swap! sweep-state assoc :last-error {:error (error-text t)
+                                            :at    (java.time.Instant/now)}))))
 
 (defn ^{:malli/schema '[:function
                         [:=> [:cat] ifn?]
@@ -491,43 +515,19 @@
    (if @*sweep-scheduler
      ;; Already running — return existing stop-fn (idempotent)
      stop-sweep-scheduler!
-     (let [sweep-state (atom {:sweep-count   0
-                              :last-sweep-at nil})
+     (let [sweep-state (atom {:sweep-count 0})
            tf (reify ThreadFactory
                 (newThread [_ r]
                   (doto (Thread. r "hive-bounded-atom-sweep")
                     (.setDaemon true))))
-           executor (ScheduledThreadPoolExecutor. 1 tf)
-           task (fn []
-                  (try
-                    (let [results (sweep-all!)
-                          now     (java.time.Instant/now)]
-                      (swap! sweep-state
-                             (fn [s]
-                               (-> s
-                                   (update :sweep-count inc)
-                                   (assoc :last-sweep-at now))))
-                      (when on-sweep-complete
-                        (try
-                          (on-sweep-complete results)
-                          (catch Exception _ nil))))
-                    (catch Exception _ nil)))]
+           executor (ScheduledThreadPoolExecutor. 1 tf)]
        (.scheduleAtFixedRate executor
-                             ^Runnable task
+                             ^Runnable #(sweep-tick! sweep-state on-sweep-complete)
                              (long interval-ms)
                              (long interval-ms)
                              TimeUnit/MILLISECONDS)
-       (reset! *sweep-scheduler
-               {:executor      executor
-                :interval-ms   interval-ms
-                :sweep-count   0
-                :last-sweep-at nil
-                :sweep-state   sweep-state})
-       ;; Sync sweep-state changes back to the scheduler atom for status reads
-       (add-watch sweep-state ::sync-to-scheduler
-                  (fn [_ _ _ new-state]
-                    (swap! *sweep-scheduler
-                           (fn [s]
-                             (when s
-                               (merge s (select-keys new-state [:sweep-count :last-sweep-at])))))))
+       ;; sweep-scheduler-status reads the run counters from sweep-state
+       (reset! *sweep-scheduler {:executor    executor
+                                 :interval-ms interval-ms
+                                 :sweep-state sweep-state})
        stop-sweep-scheduler!))))
