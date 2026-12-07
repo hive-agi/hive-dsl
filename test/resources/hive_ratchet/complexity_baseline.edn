@@ -4,7 +4,6 @@
  {"src/hive_dsl/adt.cljc::camel->kebab" {:cyclomatic 11}
   "src/hive_dsl/adt.cljc::pred-sym->schema" {:cyclomatic 11}
   "src/hive_dsl/adt.cljc::validate" {:nesting-depth 7}
-  "src/hive_dsl/bounded_atom.clj::start-sweep-scheduler!" {:body-loc 59, :nesting-depth 7}
   "src/hive_dsl/coerce.cljc::coerce-map" {:nesting-depth 8}
   "src/hive_dsl/result.cljc::rescue-expand" {:arity 6}
   "src/hive_dsl/result/agentop.cljc::backoff-delay-ms" {:body-loc 52}}
