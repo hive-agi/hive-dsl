@@ -400,8 +400,8 @@
        (let [v (try (ns-resolve *ns* sym) (catch Throwable _ nil))]
          (cond
            (class? v)                        v
-           (and (var? v) (class? (deref v))) (deref v)
-           :else (try (Class/forName (str sym)) (catch Throwable _ nil)))))
+           ;; No Class/forName fallback: ClojureWasm reads this and has no Class.
+           (and (var? v) (class? (deref v))) (deref v))))
      :default nil))
 
 (defn- try-ordered-clause-class

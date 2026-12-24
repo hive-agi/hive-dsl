@@ -1,5 +1,5 @@
 {:paths ["src" "spike"]
- :deps {metosin/malli {:mvn/version "0.20.3"}}
+ :deps {metosin/malli {:mvn/version "0.20.4"}}
  :tasks
  {test:bb {:doc "ADT fixture proof under babashka (generated funeraria legal namespace)"
            :extra-paths ["test"]
