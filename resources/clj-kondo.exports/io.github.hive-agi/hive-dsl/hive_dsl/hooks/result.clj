@@ -80,16 +80,17 @@
    unresolved. Rewrite to a plain `let` with every binding flattened so
    kondo resolves them and still analyzes the body + binding exprs.
 
-   Each ok-binding expr is rewritten to `(get expr :ok)`, which is what the
-   macro binds at runtime. Binding the Result expression directly gives the
-   symbol the Result's type. `get`, not `(:ok expr)`: kondo infers a keyword
-   lookup on a literal Result map, so a binding to `(err ..)` typed the symbol
-   nil (the branch the macro short-circuits) and every downstream use of the
-   payload reported a mismatch. `get` leaves the payload type unknown."
+   Each ok-binding expr is rewritten to `(get (force expr) :ok)`, which has the
+   value the macro binds at runtime. Binding the Result expression directly
+   gives the symbol the Result's type. `force` hides that type: kondo infers a
+   lookup on a literal Result map, by keyword and, since 2026.12, by `get`, so
+   a binding to `(err ..)` (the branch the macro short-circuits) reported an
+   unknown :ok key. With `force` the payload type stays unknown."
   [{:keys [node]}]
   (let [unwrap (fn [expr]
                  (api/list-node [(api/token-node 'clojure.core/get)
-                                 expr
+                                 (api/list-node [(api/token-node 'clojure.core/force)
+                                                 expr])
                                  (api/keyword-node :ok)]))
         [_ binding-vec & body] (:children node)
         flat (loop [bs (seq (:children binding-vec)) acc []]
