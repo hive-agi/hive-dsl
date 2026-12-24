@@ -401,7 +401,10 @@
          (cond
            (class? v)                        v
            (and (var? v) (class? (deref v))) (deref v)
-           :else (try (Class/forName (str sym)) (catch Throwable _ nil)))))
+           ;; ns-resolve has already loaded a dotted name by itself. No
+           ;; Class/forName here: ClojureWasm reads this branch too, has no
+           ;; Class, and would fail to load the whole namespace.
+           :else nil)))
      :default nil))
 
 (defn- try-ordered-clause-class
