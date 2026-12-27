@@ -5,7 +5,7 @@
 [![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/hive-dsl.svg)](https://clojars.org/io.github.hive-agi/hive-dsl)
 [![cljdoc](https://cljdoc.org/badge/io.github.hive-agi/hive-dsl)](https://cljdoc.org/d/io.github.hive-agi/hive-dsl/CURRENT)
 [![release](https://github.com/hive-agi/hive-dsl/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/hive-dsl/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT + No Capture License 1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
 
 <!-- /hive-badges -->
 
@@ -140,4 +140,4 @@ see it.
 
 ## License
 
-MIT.
+MIT + No Capture License 1.1 (source-available, not OSI open source); see [LICENSE](LICENSE).
