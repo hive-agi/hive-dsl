@@ -5,7 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [hive-dsl.adt]))
 
-;; SPDX-License-Identifier: MIT
+;; SPDX-License-Identifier: LicenseRef-MITNC-1.1
 
 (def ^:private camel->kebab @#'hive-dsl.adt/camel->kebab)
 
